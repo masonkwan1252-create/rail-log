@@ -10465,6 +10465,7 @@ body {
 #tab-stats .stats-overview,#tab-stats .stats-favourites{display:grid;gap:12px;align-items:start;margin:16px 0}
 #tab-stats .stats-overview{grid-template-columns:repeat(5,minmax(0,1fr))}
 #tab-stats .stats-age{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:16px 0}
+#tab-stats .stats-age:empty{display:none;margin:0}
 #tab-stats .stats-age .stats-number{font-size:30px}
 @media(max-width:480px){#tab-stats .stats-age{grid-template-columns:minmax(0,1fr)}}
 #tab-stats .stats-favourites{grid-template-columns:repeat(3,minmax(0,1fr));padding-top:16px;border-top:1px solid var(--border)}
@@ -16217,11 +16218,12 @@ function buildStatsCompletionHtml(lineIdSet = new Set()) {
 }
 
 function buildFormationAgeStats(records) {
-    if(!formationDatesAvailable)return '<p class="stats-caption">車齡統計暫未載入，請確認 cloud/formation-dates.js 已上傳。</p>';
+    if(!formationDatesAvailable)return '';
     const entries=records.map(trip=>{
         const age=tripFormationAge(trip,maps.train[trip.train_id]);
-        return age?{...age,label:getTripTrainDisplay(trip)}:null;
+        return age?{...age,label:getTripTrainDisplay(trip),formationKey:JSON.stringify([trip.train_id,age.subseries||'',age.formation])}:null;
     }).filter(Boolean);
+    if(new Set(entries.map(entry=>entry.formationKey)).size<3)return '';
     const ordered=entries.slice().sort((a,b)=>a.days-b.days||a.label.localeCompare(b.label,'ja'));
     return [['youngest','乘搭時最新',ordered[0]],['oldest','乘搭時最舊',ordered.at(-1)]].map(([key,title,item])=>{
         if(!item)return buildStatsMetric(key,title,'—','未有可計算車齡的編成日期');
