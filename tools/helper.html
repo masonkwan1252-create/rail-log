@@ -660,7 +660,7 @@ body{background:var(--bg);padding:16px}
     </section>
 
     <div class="card workspace-files">
-      <button type="button" class="ghost" onclick="openLastCompanyFile()" title="載入上次成功讀取的本機 JSON 副本">載入上次檔案</button>
+      <button type="button" class="ghost" onclick="openLastCloudDraft()" title="繼續編輯此帳戶上次儲存的雲端草稿">繼續上次草稿</button>
       <details class="workspace-fold"><summary>本機檔案與備份</summary>
       <div class="editor-toolbar">
         <div class="input-group">
@@ -2042,6 +2042,10 @@ function openLastCompanyFile(){
     window.dispatchEvent(new Event('rail-company-local-load'));
     setCompanyEditorStatus(`已開啟 ${saved.name} 的本機副本（不會讀取磁碟後續修改）`,'ok');
   }catch(error){setCompanyEditorStatus(error.message,'err');}
+}
+function openLastCloudDraft(){
+  if(window.railLoadLastCloudDraft)return window.railLoadLastCloudDraft();
+  setCompanyEditorStatus('雲端功能尚未準備好，請稍候或重新整理','err');
 }
 
 function getCompanyOutputObject() {
@@ -5538,7 +5542,7 @@ try {
     break;
   }
   if (!cloudModule) throw new Error('找不到 cloud/helper.js，請檢查上傳目錄');
-  window.RailFormationDates=await import(new URL('./formation-dates.js?v=20261031-merge-history',cloudModule).href);
+  window.RailFormationDates=await import(new URL('./formation-dates.js?v=20261103-dot-dates',cloudModule).href);
   await import(cloudModule);
 } catch (error) {
   cloudStatus.textContent = `雲端功能載入失敗：${error.message}`;
