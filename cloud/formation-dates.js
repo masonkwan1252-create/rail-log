@@ -1,5 +1,5 @@
 export function parseBuildDate(value) {
-  let text=String(value||'').trim();
+  let text=String(value||'').normalize('NFKC').trim().replace(/\./g,'/');
   text=text.replace(/^(\d{2})(?=[\/-]|$)/,(_,year)=>(Number(year)>=50?'19':'20')+year);
   const parts=text.match(/^(\d{4})[\/-](\d{1,2})(?:[\/-](\d{1,2}))?$/);
   if(parts)text=`${parts[1]}-${parts[2].padStart(2,'0')}${parts[3]?'-'+parts[3].padStart(2,'0'):''}`;
@@ -16,13 +16,15 @@ export function formationNames(train,subseries='') {
   return [...new Set((subseries?train?.formations_by_subseries?.[subseries]:train?.formations)||[])];
 }
 export function parseFourGousya(text) {
+  // Decode Excel's quoted TSV cells without removing literal quotes inside a cell.
+  text=String(text).replace(/(^|[\t\r\n])"((?:[^"]|"")*)"(?=\t|\r?\n|$)/g,(_,boundary,cell)=>boundary+cell.replace(/""/g,'"'));
   const blocks=[];let current=null;
   const datePattern='\\d{2,4}[/-]\\d{1,2}[/-]\\d{1,2}';
   const vehiclePattern='\\d+(?:-\\d+)?';
   const separator='[\\s|]+';
-  const headerPattern='(?:[A-Za-z0-9][A-Za-z0-9_-]*(?:F|編成)|\\d+)';
+  const headerPattern='(?:[A-Za-z0-9][A-Za-z0-9_-]*(?:F|編成)|[A-Za-z]+[-_]?\\d+|\\d+)';
   const firstVehicleDate=new RegExp(`^${headerPattern}(?:[ \\t]*${datePattern})?${separator}${vehiclePattern}[\\s|\\u25a0\\u25a1]+(${datePattern})(?=[\\s|]|$)`,'i');
-  const lines=String(text).normalize('NFKC').replace(/[‐‑−–]/g,'-').split(/\r?\n/).map(rawLine=>rawLine.replace(/\[([^\]]+)\]\(https?:\/\/[^\s)]+\)/g,'$1 ').replace(/\*\*/g,'').replace(/^\s*\|\s*/,'').replace(/\\\s*$/,'')).filter(line=>line.trim());
+  const lines=String(text).normalize('NFKC').replace(/[‐‑−–]/g,'-').replace(/<br\s*\/?\s*>/gi,'\n').split(/\r?\n/).map(rawLine=>rawLine.replace(/\[([^\]]+)\]\(https?:\/\/[^\s)]+\)/g,'$1 ').replace(/\*\*/g,'').replace(/^\s*\|\s*/,'').replace(/\\\s*$/,'')).filter(line=>line.trim());
   // A dated note can be copied immediately after a four-digit formation link.
   for(let i=0;i<lines.length;i++)lines[i]=lines[i].replace(/^(\s*\d{4})(\d{2}\/\d{1,2}\/\d{1,2})/,'$1 $2');
   for(const [index,line] of lines.entries()){
@@ -33,7 +35,10 @@ export function parseFourGousya(text) {
     const numericRow=numeric&&(new RegExp(`^${numeric[1]}[\\s|]+${numeric[1]}-\\d+(?=[\\s|]|$)`).test(line.trim())
       ||new RegExp(`^${numeric[1]}\\s*[|]?\\s*$`).test(line.trim())&&new RegExp(`^${numeric[1]}-\\d+(?=[\\s|]|$)`).test(nextContent.trim())
       ||/全車新製/.test(line)||firstVehicleDate.test(lines.slice(index,index+4).join('\n').trim()));
+    const prefixed=line.trim().match(/^([A-Za-z]+[-_]?\d+)(?=[\s|]|$)/);
+    const prefixedRow=prefixed&&(firstVehicleDate.test(lines.slice(index,index+4).join('\n').trim())||/全車新製/.test(line));
     const match=line.trim().match(/^([A-Za-z0-9][A-Za-z0-9_-]*(?:F|編成))(?=[\s|]|\d{2,4}[/-]|$)/i)
+      || (prefixedRow?prefixed:null)
       || (numericRow?numeric:null);
     if(match){current={formation:match[1],raw:line};blocks.push(current);}
     else if(current)current.raw+='\n'+line;
@@ -72,18 +77,40 @@ export function parseFourGousya(text) {
       centuryOnly:!reason&&rows.some(row=>row.centuryOnly),mergedCount:rows.length};
   });
 }
+function readFormationTsv(text) {
+  const rows=[];let cells=[],cell='',quoted=false;
+  const source=String(text).replace(/\r\n?/g,'\n');
+  for(let i=0;i<source.length;i++){
+    const char=source[i];
+    if(char==='"'&&quoted&&source[i+1]==='"'){cell+='"';i++;}
+    else if(char==='"'&&(quoted||!cell)){quoted=!quoted;}
+    else if(!quoted&&(char==='\t'||char==='\n')){
+      cells.push(cell);cell='';
+      if(char==='\n'){rows.push(cells);cells=[];}
+    }else cell+=char;
+  }
+  if(quoted)throw new Error('Excel 儲存格雙引號未閉合，請重新複製完整兩欄');
+  if(cell||cells.length){cells.push(cell);rows.push(cells);}
+  return rows;
+}
 export function previewBuildDates(train,subseries,text,defaultDate='',allowNew=false) {
   const known=new Set(formationNames(train,subseries)),seen=new Set(),changes=[],errors=[];
-  String(text).split(/\r?\n/).forEach((line,index)=>{
-    if(!line.trim())return;
-    const parts=line.split('\t').map(value=>value.trim());
+  let rows;
+  try{rows=readFormationTsv(text);}catch(error){return {changes,errors:[error.message]};}
+  rows.forEach((cells,index)=>{
+    const markdown=cells.length===1&&/^\s*\|.*\|\s*$/.test(cells[0]);
+    const parts=(markdown?cells[0].trim().slice(1,-1).split('|'):cells).map(value=>value.trim());
+    if(markdown&&parts.every(value=>/^:?-+:?$/.test(value)))return;
+    if(parts.every(value=>!value))return;
     const formation=parts[0];
     const existing=(train.formation_build_dates||[]).find(row=>row.formation===formation&&(row.subseries||'')===subseries);
-    const built=parts[1]||(existing?.built?'':defaultDate.trim());
+    const vehicleDate=(parts[1]||'').normalize('NFKC').replace(/<br\s*\/?\s*>/gi,'\n').match(/^\d+(?:-\d+)?\s*\n\s*(\d{2,4}[./-]\d{1,2}[./-]\d{1,2})$/);
+    const built=vehicleDate?vehicleDate[1]:parts[1]||(existing?.built?'':defaultDate.trim());
     if(parts.length>2){errors.push(`第 ${index+1} 行：只接受編成、出廠日期兩欄`);return;}
     if(!formation||(!allowNew&&!known.has(formation))){errors.push(`第 ${index+1} 行：找不到 ${formation}，請先登記編成或選擇正確番台`);return;}
     if(seen.has(formation)){errors.push(`第 ${index+1} 行：${formation} 重複`);return;}
     seen.add(formation);
+    if(vehicleDate&&existing?.built)return;
     if(!built){if(allowNew&&!known.has(formation))changes.push({formation,subseries,built:''});return;}
     if(built!=='-'&&!parseBuildDate(built)){errors.push(`第 ${index+1} 行：${formation} 日期無效`);return;}
     changes.push({formation,subseries,built:built==='-'?built:parseBuildDate(built).text});

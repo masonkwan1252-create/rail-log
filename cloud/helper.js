@@ -24,6 +24,20 @@ document.addEventListener('input',()=>queueMicrotask(renderSaveState));
 renderSaveState();
 let batchRows=[],batchStopped=false,sessionUid=null;
 let publishRows=[],publishStopped=false;
+function lastDraftKey(uid){return `raillog:rail-log-v1-41134:last-draft:v1:${uid}`;}
+function rememberLastDraft(id,uid=sessionUid){
+  if(!uid||uid!==sessionUid)return;
+  try{localStorage.setItem(lastDraftKey(uid),id);}catch(error){status('草稿已儲存，但瀏覽器無法記住上次草稿');}
+}
+window.railLoadLastCloudDraft=()=>run(async()=>{
+  if(!sessionUid||root.dataset.editor!=='true')throw new Error('請先登入有編輯權限的帳戶');
+  if(!companyCloudEnabled)throw new Error('公司雲端未啟用');
+  const uid=sessionUid;
+  const {id}=await call({action:'lastDraft'});
+  if(uid!==sessionUid)throw new Error('登入帳戶已變更，請重新載入');
+  if(!id)throw new Error('此帳戶尚未記錄上次雲端草稿；請先儲存一次草稿');
+  await loadCloudDraft(id);
+});
 const publishResults=new Map();
 function failureStorageKey(uid){return `raillog:rail-log-v1-41134:publish-failures:v1:${uid}`;}
 function persistPublishFailures(){
@@ -119,7 +133,9 @@ async function loadCloudDraft(id){
   if(!id)throw new Error('請選擇公司');
   if(!window.railCompanyConfirmDiscard())return;
   const previous=editorSnapshot();
+  const uid=sessionUid;
   const result=await call({action:'load',id});if(!result.data)throw new Error('公司尚未有草稿');
+  if(uid!==sessionUid||root.dataset.editor!=='true')throw new Error('登入帳戶已變更，請重新載入');
   if(editorSnapshot()!==previous&&!window.railCompanyConfirmDiscard())return;
   window.railCompanyEditor.load(result.data);context={id,version:result.state.draftVersion||null};
   markSaved(window.railCompanyEditor.get(),context.version,result.state.publishedVersion);
@@ -284,9 +300,12 @@ root.querySelector('[data-signout]').onclick=()=>run(()=>signOut(auth));
 root.querySelector('[data-refresh]').onclick=()=>run(list);
 root.querySelector('[data-load]').onclick=()=>run(()=>loadCloudDraft(root.querySelector('select').value));
 root.querySelector('[data-draft]').onclick=()=>run(async()=>{
+  const uid=sessionUid;
   const data=window.railCompanyEditor.get();if(!data)throw new Error('請先載入本機JSON或雲端公司');
   if(context&&context.id!==data.company_id)throw new Error('雲端編輯不可更改公司ID；請重新載入對應公司');
   const result=await call({action:'draft',id:data.company_id,baseVersion:context?.version||null,data});
+  if(uid!==sessionUid)return;
+  rememberLastDraft(data.company_id,uid);
   context={id:data.company_id,version:result.version||result.state.draftVersion};
   markSaved(data,context.version,result.state.publishedVersion);
   const savedMessage=result.unchanged?'草稿沒有變更，可繼續編輯':'草稿已儲存，尚未發佈，可繼續編輯';
@@ -298,6 +317,7 @@ root.querySelector('[data-publish]').onclick=()=>run(async()=>{
   // Save first, so Publish cannot silently publish an older draft than the visible editor.
   if(!confirm(`發佈 ${context.id}？所有index使用者將收到更新。`))return;
   const saved=await call({action:'draft',id:context.id,baseVersion:context.version,data});context.version=saved.version||saved.state.draftVersion;
+  rememberLastDraft(context.id);
   markSaved(data,context.version,saved.state.publishedVersion);
   await call({action:'publish',id:context.id,baseVersion:context.version});publishedVersion=context.version;renderSaveState();await logs(context.id);status('已發佈，index會於背景取得更新');
 });
