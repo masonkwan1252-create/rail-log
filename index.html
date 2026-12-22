@@ -10107,6 +10107,11 @@ body {
 #tab-history .history-status-led > span { min-width: 0; max-width: 100%; overflow: hidden; text-align: center; }
 #tab-history .history-status-led #totalCount { font-size: 18px; animation: historyLedCount 6s steps(1, end) infinite; }
 #tab-history .history-status-led .history-sync-light { margin-left: 0; color: #ff9500; animation: historyLedStatus 6s steps(1, end) infinite; }
+#tab-history .history-status-led .history-sync-light[data-state="syncing"] { color:#83ed42; text-shadow:0 0 4px #60ce25; }
+#tab-add #vehicleOptions .other-train-toggle { display:none !important; }
+#tab-add #rideNow { flex:none; white-space:nowrap; margin:0 44px 0 auto; padding:5px 9px; width:auto; font-size:13px; color:var(--text); background:var(--input-bg); border:1px solid var(--border); border-radius:5px; }
+#tab-add #rideNow[hidden] { display:none !important; }
+#tab-add .desktop-add-head { display:flex; align-items:center; }
 .history-led-track { display: inline-block; white-space: nowrap; }
 @keyframes historyLedCount { 0%,100% { visibility: visible; } 50% { visibility: hidden; } }
 @keyframes historyLedStatus { 0%,100% { visibility: hidden; } 50% { visibility: visible; } }
@@ -10290,7 +10295,7 @@ body {
     #tab-add .ride-step .ride-step-body[hidden], #tab-add button#saveTripButton[hidden] { display:block !important; }
     #tab-add .ride-step-heading button, #tab-add .ride-step-summary, #tab-add .ride-step-next { display:none !important; }
 }
-#tab-add .ride-step-summary { flex:1; min-width:0; overflow-wrap:anywhere; font-size:13px; color:var(--subtext); }
+#tab-add .ride-step-summary { flex:1; min-width:0; overflow-wrap:anywhere; font-size:15px; line-height:1.55; font-weight:600; color:var(--text); }
 #tab-add .ride-step-body[hidden], #tab-add #saveTripButton[hidden] { display:none !important; }
 #tab-add .ride-step-body > .desktop-form-grid { display:grid !important; grid-template-columns:repeat(2,minmax(0,1fr)) !important; gap:14px; }
 #tab-add .ride-step-body .form-field { min-width:0; }
@@ -10710,6 +10715,7 @@ body {
             <div class="card design2-form-card desktop-add-card">
                 <div class="desktop-add-head">
                     <h3>新增乘車</h3>
+                    <button type="button" id="rideNow" onclick="resetRideClock()" hidden>現在時間</button>
                     <button type="button" class="ride-reset" title="清除全部" aria-label="清除全部" onclick="clearRideForm()">↺</button>
                 </div>
 
@@ -10969,6 +10975,7 @@ body {
             <option value="private">私鐵</option>
             <option value="third_sector">3セク</option>
         </select>
+        <button type="button" class="map-icon-toggle" title="現在位置" aria-label="現在位置" style="padding:0;border:0;background:transparent;width:36px" onclick="locateRideMap(this)"><span class="map-icon-toggle-face"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><path d="M12 1v4m0 14v4M1 12h4m14 0h4"/></svg></span></button>
         <label class="map-icon-toggle" title="顯示 / 隱藏車站標記" aria-label="顯示或隱藏車站標記">
             <input id="mapStationMarkerToggle" type="checkbox" checked onchange="handleMapStationMarkerToggle()">
             <span class="map-icon-toggle-face">駅</span>
@@ -12154,7 +12161,7 @@ function reconcileTripTrainIds() {
 
 async function finalizeAppBootstrap() {
     if (bootstrapFinalizeStarted || isAppDataReady) return;
-    if (!bootstrapRailDbReady) return;
+    if (!bootstrapRailDbReady || !bootstrapTripsReady) return;
 
     bootstrapFinalizeStarted = true;
     setRailLoaderPreset("rendering");
@@ -12179,13 +12186,15 @@ async function finalizeAppBootstrap() {
         }
     }
 
+    const paintedTrips = trips;
     await waitForRailLoaderPaint();
 
     setRailLoaderPreset("ready");
     isAppDataReady = true;
+    if (trips !== paintedTrips) render();
     tryEnterMainApp();
 }
-
+let firstCloudTimer;
 function tryEnterMainApp() {
     if (!isAppDataReady || !isLoaderAnimationDone || hasEnteredMainApp) return;
     hasEnteredMainApp = true;
@@ -12316,6 +12325,7 @@ window.addEventListener('offline', () => setHistorySyncState(historySyncState));
 window.addEventListener('online', () => { if (auth.currentUser) subscribeTrips(); });
 
 function subscribeTrips() {
+    clearTimeout(firstCloudTimer);
     const user = auth.currentUser;
     if (!user) {
         trips = [];
@@ -12341,6 +12351,11 @@ function subscribeTrips() {
     setRailLoaderPreset("tripsCloud");
     setHistorySyncState('syncing');
 
+    if (!bootstrapTripsReady) {
+        firstCloudTimer = setTimeout(() => {
+            if (auth.currentUser?.uid === user.uid && !bootstrapTripsReady) markBootstrapTaskReady("trips");
+        }, 30000);
+    }
     unsubscribeTrips = onSnapshot(q, { includeMetadataChanges: true }, (snapshot) => {
         if (auth.currentUser?.uid !== user.uid) return;
         setHistorySyncState(snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites ? 'syncing' : 'ready');
@@ -12361,7 +12376,8 @@ function subscribeTrips() {
             clearRiddenSegmentKeySetCache();
         }
 
-        if (!bootstrapTripsReady) {
+        if (!bootstrapTripsReady && (!snapshot.metadata.fromCache || navigator.onLine === false)) {
+            clearTimeout(firstCloudTimer);
             setRailLoaderPreset("tripsReady", {
                 status: `已同步 ${trips.length} 筆乘車記録，正在準備畫面...`
             });
@@ -12590,11 +12606,18 @@ function updateRideDateTimeValue(event) {
     const [date = '', time = ''] = event.target.value.split('T');
     document.getElementById('date').value = date;
     document.getElementById('tripTime').value = time;
-    rideDateTimeManual = !!date && date < getTodayStr();
+    rideDateTimeManual = true;
+    document.getElementById('rideNow').hidden = false;
+
 }
 let rideDateTimeManual = false;
-function refreshLiveRideDateTime() {
-    if (rideDateTimeManual || editIndex !== null || document.activeElement?.id === 'rideDateTime') return;
+window.resetRideClock = function() {
+    rideDateTimeManual = false;
+    document.getElementById('rideNow').hidden = true;
+    refreshLiveRideDateTime(true);
+};
+function refreshLiveRideDateTime(force = false) {
+    if (force !== true && (rideDateTimeManual || document.activeElement?.id === 'rideDateTime')) return;
     const now = new Date();
     document.getElementById('date').value = getTodayStr();
     document.getElementById('tripTime').value = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
@@ -13298,17 +13321,19 @@ function getRouteBadgeColor(routeName = "") {
 }
 
 function getTripTrainDisplay(trip) {
-    const details = [trip.train_subseries, trip.train_formation ? `${trip.train_formation} 編成` : ''].filter(Boolean).join(' ');
-    const suffix = details ? ` ${details}` : '';
     const trainObj = maps.train[trip.train_id];
+    const identifier = trip.train_formation;
+    const identifierDisplay = identifier
+        ? (trainObj?.is_locomotive === true
+            ? (/号機$|號機$/.test(identifier) ? identifier : `${identifier}号機`)
+            : `${identifier} 編成`)
+        : '';
+    const details = [trip.train_subseries, identifierDisplay].filter(Boolean).join(' ');
+    const suffix = details ? ` ${details}` : '';
     if (!trainObj) return (trip.train_id || '') + suffix;
     const trainCompanyId = trainObj.company_id;
-    const rideCompanyId = trip.company_id; 
-    const throughCompanyId = trip.throughCompany_id; 
-    let isSameCompany = (trainCompanyId === rideCompanyId);
-    if (throughCompanyId && throughCompanyId !== trainCompanyId) {
-         isSameCompany = false;
-    }
+    const companies = trip.routes?.length ? trip.routes.map(route => route.company_id) : [trip.company_id,trip.throughCompany_id].filter(Boolean);
+    const isSameCompany = companies.length > 0 && companies.every(id => id === trainCompanyId);
     if (isSameCompany) {
         return trainObj.name + suffix; 
     } else {
@@ -13331,6 +13356,7 @@ function formatHistoryTokenText(text) {
 function getStatTrainDisplay(train_id, trips) {
     const trainObj = maps.train[train_id];
     if (!trainObj) return train_id;
+    if (activeStatFilter.type === 'company') return trainObj.name;
     const riddenTrainIds = [...new Set(trips.map(t => t.train_id))];
     const companiesForTrainName = new Set();
     riddenTrainIds.forEach(id => {
@@ -13678,6 +13704,37 @@ document.addEventListener("wheel", (event) => {
     });
 }, { passive: true, capture: true });
 
+function alignNextBoardingStation(companyId) {
+    if (!lastTo || editIndex !== null || !companyId) return;
+    const previous = maps.station[lastTo];
+    const from = document.getElementById('from');
+    const current = maps.station[resolve.station[from.value] || from.value];
+    if (current?.company_id === companyId) return;
+    const matches = previous ? db.stations.filter(station =>
+        station.company_id === companyId && station.name === previous.name && isRailItemAvailableOnDate(station)) : [];
+    from.value = matches.length === 1 ? matches[0]._display : '';
+}
+document.getElementById('line').addEventListener('change', event => {
+    const company = document.getElementById('company');
+    const name = event.target.value.trim();
+    if (!name || company.value.trim()) return;
+    const ids = new Set(db.lines.filter(line => line.selectable !== false && isRailItemAvailableOnDate(line) &&
+        (line.name === name || line.id === name)).map(line => line.company_id));
+    if (ids.size === 1) {
+        company.value = getCompanyInputName([...ids][0]);
+        company.dispatchEvent(new Event('input', {bubbles:true}));
+    } else if (ids.size > 1) {
+        showToast('多間公司有同名路線，請選擇鐵道公司','var(--danger)');
+        queueMicrotask(() => company.focus());
+    }
+});
+document.addEventListener('change', event => {
+    const field = event.target;
+    if (!field.matches('#company, .throughCompany, #trainOwnerCompany')) return;
+    const id = resolve.company[field.value.trim()];
+    if (id) field.value = getCompanyInputName(id);
+    if (field.id === 'company') alignNextBoardingStation(id);
+});
 document.getElementById("line").addEventListener("input", () => {
     updateStationLists();
     updateMainLoopDirectionUI();
@@ -13687,6 +13744,7 @@ document.getElementById("line").addEventListener("input", () => {
 
 document.getElementById("company").addEventListener("input", () => {
     let compName = document.getElementById("company").value;
+    alignNextBoardingStation(resolve.company[compName]);
     updateLineList(compName, "lineList");
     scheduleUpdateTrainDatalist({ resetTrain: true });
     updateStationLists();
@@ -14311,7 +14369,7 @@ function initRideSteps() {
     const dateField=document.querySelector('#tab-add .form-field-date');
     const dateInput=document.getElementById('rideDateTime');
     const syncDetails = () => {
-        layout.querySelectorAll('.ride-extra').forEach(details => { details.open=desktop.matches; });
+        layout.querySelectorAll('.ride-extra').forEach(details => { details.open=true; });
         photoAnimation?.cancel();photoAnimation=null;photoBody.style.overflow='';
         photos.open=desktop.matches;photoTargetOpen=photos.open;
         photos.querySelector('.ride-number').textContent=desktop.matches?'03':'04';
@@ -14358,6 +14416,7 @@ function initRideSteps() {
     layout.addEventListener('change',autoAdvance);
 }
 function animateRideSection(section, open) {
+    if (!open) refreshRideSummaries();
     const body=section.querySelector('.ride-step-body');
     const start=body.hidden?0:body.getBoundingClientRect().height;
     body.getAnimations().forEach(animation=>animation.cancel());
@@ -14372,16 +14431,20 @@ function animateRideSection(section, open) {
     animation.onfinish=finish;
     if(open && section.classList.contains('desktop-ride-section'))document.getElementById('saveTripButton').hidden=false;
 }
-function setRideStep(index, animate = false) {
-    const layout=document.querySelector('#tab-add .ride-step-layout');
-    if(index===0 && !animate && layout){delete layout.dataset.manualSections;delete layout.dataset.completed0;delete layout.dataset.completed1;}
+function refreshRideSummaries() {
     const val=id=>document.getElementById(id)?.value.trim() || '';
     const summaries=[ [val('company'),val('serviceName') || val('line')].filter(Boolean).join(' · '),
         [val('from'),val('to')].filter(Boolean).join(' → '),[val('train'),val('trainSubseries'),val('trainFormation')].filter(Boolean).join(' · ') ];
+    document.querySelectorAll('#tab-add .ride-step-summary').forEach((summary,i)=>{summary.textContent=summaries[i] || '';});
+}
+function setRideStep(index, animate = false) {
+    const layout=document.querySelector('#tab-add .ride-step-layout');
+    if(index===0 && !animate && layout){delete layout.dataset.manualSections;delete layout.dataset.completed0;delete layout.dataset.completed1;}
+    refreshRideSummaries();
     document.querySelectorAll('#tab-add .ride-step').forEach((section,i)=>{
         if(animate && window.matchMedia('(max-width:899px)').matches) animateRideSection(section,i===index);
         else { const body=section.querySelector('.ride-step-body');body.getAnimations().forEach(animation=>animation.cancel());body.hidden=i!==index;body.style.overflow='';delete body.dataset.closing; }
-        section.querySelector('.ride-step-summary').textContent=summaries[i];
+
         const button=section.querySelector('.ride-step-heading button');button.disabled=false;button.hidden=false;button.setAttribute('aria-expanded',String(i===index));
     });
     const save=document.getElementById('saveTripButton');if(save)save.hidden=false;
@@ -14470,7 +14533,8 @@ window.clearRideForm = function() {
     hideCustomDatalist();
     syncAddOptionControls(); updateAllLoopDirectionUI();
     updateLineList('','lineList'); updateTrainDatalist(); updateStationLists(); updateServiceNameDatalist();
-    updateTrainDetailOptions(true); refreshLiveRideDateTime(); syncRideDateTimeDisplay();
+    lastTo = '';
+    updateTrainDetailOptions(true); resetRideClock();
     setRideStep(0);
     refreshInputAffordances(); showToast('已清除乘車輸入資料');
 };
@@ -14479,6 +14543,15 @@ function updateTrainDetailOptions(reset = false, subseriesChanged = false) {
     const train = db.trains.find(item => item.id === value || item._display === value || item.name === value);
     const subseries = document.getElementById('trainSubseries');
     const formation = document.getElementById('trainFormation');
+    const identifierLabel = train?.is_locomotive === true ? '號機' : '編成';
+    if (formation) {
+        const field = formation.closest('.form-field');
+        field.querySelector('label').textContent = `${identifierLabel}（選填）`;
+        formation.placeholder = `${identifierLabel}編號`;
+        field.querySelector('.clear-input-btn').setAttribute('aria-label', `清除${identifierLabel}`);
+        const summary = field.closest('details')?.querySelector('summary');
+        if (summary) summary.textContent = `番台／${identifierLabel}（選填）`;
+    }
     if ((reset || subseriesChanged) && subseries) delete subseries.dataset.autoFormation;
     if (reset) { if (subseries) subseries.value=''; if (formation) formation.value=''; }
     const groups = train?.formations_by_subseries || {};
@@ -15169,6 +15242,7 @@ function getTrainName(id) { return maps.train[id]?.name || id; }
 function getStatStationDisplay(id) {
     const stn = maps.station[id];
     if (!stn) return id;
+    if (activeStatFilter.type === 'company') return stn.name;
     const hasDuplicate = db.stations.some(s => s.name === stn.name && s.company_id !== stn.company_id);
     if (hasDuplicate) {
         const compName = maps.company[stn.company_id]?.name || "";
@@ -15849,6 +15923,7 @@ if (typeof updateHistoryLed === 'function') updateHistoryLed();
         if (!visibleDateGroups.has(t.date)) visibleDateGroups.set(t.date, getManualSortDateGroup(t.date));
     });
 
+if (!trips.length && historySyncState === 'syncing') listDiv.textContent = navigator.onLine === false ? '離線，等待同步' : '正在同步乘車記錄…';
 pagedTrips.forEach((t) => {
     if (t.date !== lastRenderedDate) {
         const sep = document.createElement("div");
@@ -16017,7 +16092,6 @@ pagedTrips.forEach((t) => {
     }
 
     renderStats();
-	drawBarChart();
 }
 
 window.render = render;
@@ -16251,10 +16325,10 @@ function buildFrequentRideStats(records) {
         }
         for (const id of new Set((trip.routes || []).map(route => route.line_id).filter(Boolean))) {
             const line = maps.line[id];
-            add(groups.line,id,`${line?.company_id ? getCompName(line.company_id) + ' ' : ''}${getLineName(id)}`);
+            add(groups.line,id,`${activeStatFilter.type !== 'company' && line?.company_id ? getCompName(line.company_id) + ' ' : ''}${getLineName(id)}`);
         }
     }
-    return [['model','最常乘搭車型'],['formation','最常乘搭編成'],['line','最常乘搭路線']].map(([key,title]) => {
+    return [['model','最常乘搭車型'],['formation','最常乘搭編成／號機'],['line','最常乘搭路線']].map(([key,title]) => {
         const ranked = [...groups[key].values()].filter(item => item.count > 1).sort((a,b) => b.count-a.count || a.label.localeCompare(b.label,'ja'));
         const entries=ranked.slice(0,5);
         const ties=ranked.filter(item=>item.count===entries[0]?.count).length;
@@ -16263,6 +16337,7 @@ function buildFrequentRideStats(records) {
             entries.length?entries[0].label+(ties>1?` · 並列 ${ties}`:''):'暫無重複乘搭');
     }).join('');
 }
+let chartTrips = [];
 function renderStats() {
     const openSections=new Set([...document.querySelectorAll('#filteredStatsContainer details[open][data-stats-key]')].map(el=>el.dataset.statsKey));
     clearRiddenSegmentKeySetCache();
@@ -16271,7 +16346,14 @@ function renderStats() {
     let titlePrefix = "";
 
     if (activeStatFilter.type === 'company') {
-        filteredTrips = trips.filter(t => t.routes.some(r => r.company_id === activeStatFilter.id));
+        const companyId = activeStatFilter.id;
+        filteredTrips = trips.filter(t => t.routes.some(route => route.company_id === companyId)).map(trip => ({
+            ...trip,
+            routes: trip.routes.filter(route => route.company_id === companyId),
+            from_id: (maps.station[trip.from_id]?.company_id || trip.routes[0]?.company_id) === companyId ? trip.from_id : '',
+            to_id: (maps.station[trip.to_id]?.company_id || trip.routes.at(-1)?.company_id) === companyId ? trip.to_id : '',
+            train_id: (maps.train[trip.train_id]?.company_id || trip.routes[0]?.company_id) === companyId ? trip.train_id : ''
+        }));
         titlePrefix = `[${getCompName(activeStatFilter.id)}] 的 `;
     } else if (activeStatFilter.type === 'line') {
         filteredTrips = trips.filter(t => t.routes.some(r => r.line_id === activeStatFilter.id));
@@ -16286,7 +16368,7 @@ function renderStats() {
 
     let cSet = new Set(), lSet = new Set(), tSet = new Set(), sSet = new Set();
     filteredTrips.forEach(t => {
-        t.routes.forEach(r => { cSet.add(r.company_id); lSet.add(r.line_id); });
+        t.routes.forEach(r => { cSet.add(r.company_id); if (maps.line[r.line_id]?.selectable !== false) lSet.add(r.line_id); });
         if (String(t.train_id || '').trim()) tSet.add(t.train_id);
         if(t.from_id)sSet.add(t.from_id); if(t.to_id)sSet.add(t.to_id);
     });
@@ -16312,7 +16394,7 @@ function renderStats() {
     const lineTags=sortedLines.map(id=>`<button type="button" class="tag" data-stat-type="line" data-stat-id="${escapeHtml(id)}">${escapeHtml(getLineName(id))}</button>`).join('');
     const trainTags=sortedTrains.map(id=>`<button type="button" class="tag" data-stat-type="train" data-stat-id="${escapeHtml(id)}">${escapeHtml(getStatTrainDisplay(id,trips))}</button>`).join('');
     const stationTags=sortedStations.map(id=>`<button type="button" class="tag" data-stat-type="station" data-stat-id="${escapeHtml(id)}">${escapeHtml(getStatStationDisplay(id))}</button>`).join('');
-    const companyTags=[...cSet].sort((a,b)=>getCompName(a).localeCompare(getCompName(b),'ja')).map(id=>`<button type="button" class="tag" data-stat-type="company" data-stat-id="${escapeHtml(id)}">${escapeHtml(getCompName(id))}</button>`).join('');
+    const companyTags=[...cSet].sort((a,b)=>getCompanyInputName(a).localeCompare(getCompanyInputName(b),'ja')).map(id=>`<button type="button" class="tag" data-stat-type="company" data-stat-id="${escapeHtml(id)}">${escapeHtml(getCompanyInputName(id))}</button>`).join('');
     const statsHTML = `
         ${activeStatFilter.type?`<div class="stats-active-filter"><span>${escapeHtml(titlePrefix.replace(/ 的 $/,''))}</span><button type="button" class="btn-small" onclick="setStatFilter(null,null)" aria-label="清除篩選" title="清除篩選">&#215;</button></div>`:''}
         <div class="stats-overview">
@@ -16329,6 +16411,8 @@ function renderStats() {
     document.getElementById("filteredStatsContainer").innerHTML = statsHTML;
     document.getElementById('statsCompletionContent').innerHTML=completionPanelHtml;
     renderRideCategoryRatio(filteredTrips);
+    chartTrips = activeStatFilter.type === "company" ? filteredTrips : trips;
+    drawBarChart();
     document.querySelectorAll('#filteredStatsContainer [data-stat-id]').forEach(button=>button.onclick=()=>setStatFilter(button.dataset.statType,button.dataset.statId));
     document.querySelectorAll('#filteredStatsContainer details[data-stats-key]').forEach(el=>{el.open=openSections.has(el.dataset.statsKey);});
     setupStatsAnimations();
@@ -16382,13 +16466,14 @@ function drawBarChart() {
     
     let counts = {};
     if (currentChartType === 'company') {
-        trips.forEach(t => {
+        chartTrips.forEach(t => {
             let comps = new Set(t.routes.map(r => r.company_id));
             comps.forEach(c => { counts[c] = (counts[c] || 0) + 1; });
         });
     } else {
-        trips.forEach(t => {
-            counts[t.from_id] = (counts[t.from_id] || 0) + 1; counts[t.to_id] = (counts[t.to_id] || 0) + 1;
+        chartTrips.forEach(t => {
+            if (t.from_id) counts[t.from_id] = (counts[t.from_id] || 0) + 1;
+            if (t.to_id) counts[t.to_id] = (counts[t.to_id] || 0) + 1;
         });
     }
 
@@ -18871,7 +18956,8 @@ window.editTrip = function(i) {
     activeServiceDefinition = null;
     let setVal = (id, val) => document.getElementById(id).value = val || "";
     setVal("date", t.date);
-    rideDateTimeManual = !!t.date && t.date < getTodayStr();
+    rideDateTimeManual = true;
+    document.getElementById('rideNow').hidden = false;
     setVal("tripTime", t.time);
     syncRideDateTimeDisplay();
     
@@ -18940,8 +19026,11 @@ window.editTrip = function(i) {
     updateManufactureYearField();
     setRideStep(0);
     document.querySelector('#tab-add .ride-step-layout').dataset.manualSections='true';
-    setVal("from", maps.station[t.from_id]?._display || t.from_id);
-    setVal("to", maps.station[t.to_id]?._display || t.to_id);
+    const savedFrom = t.from_id || t.segments?.[0]?.from_id || t.fromId;
+    const savedTo = t.to_id || t.segments?.at(-1)?.to_id || t.toId;
+    setVal("from", maps.station[savedFrom]?._display || savedFrom);
+    setVal("to", maps.station[savedTo]?._display || savedTo);
+    refreshRideSummaries();
 
     const editSegments = getTripSegments(t);
     updateMainLoopDirectionUI(editSegments[0]?.direction || "forward");
@@ -18970,6 +19059,7 @@ switchTab('tab-add', document.querySelectorAll('.nav-item')[0]);
 clearTimeout(servicePatternApplyTimer);
 const service = resolveTripServiceDefinition(t);
 if (service) applySelectedServicePattern({silent:true});
+refreshRideSummaries();
 }
 
 window.deleteTrip = async function (i) {
@@ -19416,6 +19506,22 @@ function buildStationColorBars(colors = []) {
     `).join("");
 }
 
+let locationMarker;
+window.locateRideMap = function(button) {
+    if (!navigator.geolocation || !railMapInstance) return showToast('暫時無法取得位置','var(--danger)');
+    button.disabled = true;
+    navigator.geolocation.getCurrentPosition(({coords}) => {
+        button.disabled = false;
+        const point = [coords.latitude,coords.longitude];
+        if (locationMarker) locationMarker.remove();
+        locationMarker = L.circleMarker(point,{radius:8,color:'#fff',weight:3,fillColor:'#147aff',fillOpacity:1}).addTo(railMapInstance);
+        railMapHasFitted = true;
+        railMapInstance.setView(point,Math.max(15,railMapInstance.getZoom()));
+    }, error => {
+        button.disabled = false;
+        showToast(error.code === 1 ? '請允許瀏覽器使用位置' : '未能取得位置，請重試','var(--danger)');
+    },{enableHighAccuracy:true,timeout:12000,maximumAge:15000});
+};
 function renderMap() {
     if (!railMapInstance) {
         railMapInstance = L.map('railMap', {
